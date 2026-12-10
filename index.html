@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hexanaut Custom - Edición Completa</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<div id="ui">
+  <div id="startScreen" class="panel">
+    <h1>HEXANAUT CUSTOM</h1>
+    <p>
+      • <b>Control:</b> Sigue el cursor del mouse.<br>
+      • <b>Regla propia:</b> Tocar tu propia cola cierra el bucle y crea territorio.<br>
+      • <b>Conquistar la Bandera:</b> Roba la bandera rival y llévala hasta el círculo de tu base principal.
+    </p>
+    <div class="modes">
+      <button id="btnFfa" class="mode-btn active" onclick="selectMode('ffa')">Todos contra Todos</button>
+      <button id="btnWeak" class="mode-btn" onclick="selectMode('weak_alliance')">Alianza por Debilidad</button>
+      <button id="btnTeams" class="mode-btn" onclick="selectMode('teams')">Equipos (2v2v2)</button>
+      <button id="btnCtf" class="mode-btn" onclick="selectMode('ctf')">🚩 Conquistar la Bandera</button>
+    </div>
+    <button class="start-btn" onclick="startGame()">JUGAR AHORA</button>
+  </div>
+
+  <div id="endScreen" class="panel hidden">
+    <h1 id="endTitle">FIN DE LA PARTIDA</h1>
+    <p id="endStats"></p>
+    <button class="start-btn" onclick="startGame()">VOLVER A JUGAR</button>
+    <button class="menu-btn-secondary" onclick="returnToMenu()">VOLVER AL MENÚ PRINCIPAL</button>
+  </div>
+
+  <div id="eventBanner"></div>
+
+  <div id="hud">
+    <button class="hud-menu-btn" onclick="returnToMenu()">🏠 Menú Principal</button>
+    <div class="badge" id="hudTerritory">Territorio: 0%</div>
+    <div class="badge" id="hudModeInfo" style="display:none; color:#ffd166;"></div>
+    <div class="badge" id="hudDiff">Dificultad dinámica: 1.0x</div>
+    <div class="badge" id="hudAlive">Vivos: 6</div>
+  </div>
+
+  <div id="leaderboard">
+    <h3 id="lbTitle">Clasificación</h3>
+    <div id="lbList"></div>
+  </div>
+</div>
+
+<script src="game.js"></script>
+</body>
+</html>
