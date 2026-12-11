@@ -1,53 +1,61 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Hexanaut Custom - Edición Completa</title>
-<link rel="stylesheet" href="style.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hexanaut Custom - Edición Completa</title>
+  <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-<canvas id="gameCanvas"></canvas>
-<div id="ui">
-  <div id="startScreen" class="panel">
-    <h1>HEXANAUT CUSTOM</h1>
-    <p>
-      • <b>Control:</b> Sigue el cursor del mouse.<br>
-      • <b>Regla propia:</b> Tocar tu propia cola cierra el bucle y crea territorio.<br>
-      • <b>Conquistar la Bandera:</b> Roba la bandera rival y llévala hasta el círculo de tu base principal.
-    </p>
-    <div class="modes">
-      <button id="btnFfa" class="mode-btn active" onclick="selectMode('ffa')">Todos contra Todos</button>
-      <button id="btnWeak" class="mode-btn" onclick="selectMode('weak_alliance')">Alianza por Debilidad</button>
-      <button id="btnTeams" class="mode-btn" onclick="selectMode('teams')">Equipos (2v2v2)</button>
-      <button id="btnCtf" class="mode-btn" onclick="selectMode('ctf')">🚩 Conquistar la Bandera</button>
+  <canvas id="gameCanvas"></canvas>
+
+  <div id="ui">
+    <!-- Menú Principal -->
+    <div id="startScreen" class="panel">
+      <h1>HEXANAUT CUSTOM</h1>
+      <p>
+        • <strong>Control:</strong> Sigue el cursor del mouse.<br>
+        • <strong>Reglas:</strong> ¡Cuidado con tu propia cola! Corta la cola de tus rivales para quedarte con todo su territorio. Reapareces a los 4s.<br>
+        • <strong>Victoria:</strong> Conquista al menos el <strong>50%</strong> del tablero (o captura 3 banderas en CTF).
+      </p>
+
+      <div class="modes">
+        <button id="btnFfa" class="mode-btn active" onclick="selectMode('ffa')">Todos contra Todos</button>
+        <button id="btnWeak" class="mode-btn" onclick="selectMode('weak_alliance')">Alianza por Debilidad</button>
+        <button id="btnTeams" class="mode-btn" onclick="selectMode('teams')">Equipos (2v2v2)</button>
+        <button id="btnCtf" class="mode-btn" onclick="selectMode('ctf')">🚩 Conquistar la Bandera</button>
+      </div>
+
+      <button class="start-btn" onclick="startGame()">JUGAR AHORA</button>
     </div>
-    <button class="start-btn" onclick="startGame()">JUGAR AHORA</button>
+
+    <!-- Pantalla de Fin de Partida -->
+    <div id="endScreen" class="panel hidden">
+      <h1 id="endTitle">FIN DE LA PARTIDA</h1>
+      <p id="endStats">Resultados</p>
+      <button class="start-btn" onclick="startGame()">VOLVER A JUGAR</button>
+      <button class="menu-btn-secondary" onclick="returnToMenu()">VOLVER AL MENÚ PRINCIPAL</button>
+    </div>
+
+    <!-- HUD en Partida -->
+    <div id="hud">
+      <button class="hud-menu-btn" onclick="returnToMenu()">🏠 Menú Principal</button>
+      <div id="hudTerritory" class="badge">Territorio: 0.0% / 50.0%</div>
+      <div id="hudDiff" class="badge">Dificultad dinámica: 1.0x</div>
+      <div id="hudAlive" class="badge">Jugadores vivos: 6</div>
+      <div id="hudModeInfo" class="badge" style="display:none;"></div>
+    </div>
+
+    <!-- Banner de Eventos -->
+    <div id="eventBanner"></div>
+
+    <!-- Clasificación -->
+    <div id="leaderboard">
+      <h3>Clasificación</h3>
+      <div id="lbList"></div>
+    </div>
   </div>
 
-  <div id="endScreen" class="panel hidden">
-    <h1 id="endTitle">FIN DE LA PARTIDA</h1>
-    <p id="endStats"></p>
-    <button class="start-btn" onclick="startGame()">VOLVER A JUGAR</button>
-    <button class="menu-btn-secondary" onclick="returnToMenu()">VOLVER AL MENÚ PRINCIPAL</button>
-  </div>
-
-  <div id="eventBanner"></div>
-
-  <div id="hud">
-    <button class="hud-menu-btn" onclick="returnToMenu()">🏠 Menú Principal</button>
-    <div class="badge" id="hudTerritory">Territorio: 0%</div>
-    <div class="badge" id="hudModeInfo" style="display:none; color:#ffd166;"></div>
-    <div class="badge" id="hudDiff">Dificultad dinámica: 1.0x</div>
-    <div class="badge" id="hudAlive">Vivos: 6</div>
-  </div>
-
-  <div id="leaderboard">
-    <h3 id="lbTitle">Clasificación</h3>
-    <div id="lbList"></div>
-  </div>
-</div>
-
-<script src="game.js"></script>
+  <script src="game.js"></script>
 </body>
 </html>

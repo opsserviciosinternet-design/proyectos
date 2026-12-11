@@ -11,6 +11,7 @@ window.addEventListener('resize', () => {
 const HEX_RADIUS = 24;
 const GRID_RADIUS = 28;
 const SQRT3 = Math.sqrt(3);
+const WIN_TERRITORY_PCT = 50.0;
 
 let gameMode = 'ffa';
 let gameState = 'menu';
@@ -112,10 +113,85 @@ function claimInitialArea(player, cq, cr, radius = 2) {
     for (let dr = -radius; dr <= radius; dr++) {
       if (hexDistance(0, 0, dq, dr) <= radius) {
         const cell = hexMap.get(hexKey(cq + dq, cr + dr));
-        if (cell) cell.owner = player.id;
+        if (cell) {
+          cell.owner = player.id;
+          cell.trail = null;
+        }
       }
     }
   }
+}
+
+function isAreaFree(cq, cr, radius = 3) {
+  for (let dq = -radius; dq <= radius; dq++) {
+    for (let dr = -radius; dr <= radius; dr++) {
+      if (hexDistance(0, 0, dq, dr) <= radius) {
+        const cell = hexMap.get(hexKey(cq + dq, cr + dr));
+        if (!cell || cell.owner !== null || cell.trail !== null) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+function findSafeSpawn(player) {
+  if (gameMode === 'ctf') {
+    return { q: player.spawnQ, r: player.spawnR };
+  }
+
+  const maxMargin = GRID_RADIUS - 4;
+  const candidateCells = [];
+  hexMap.forEach(cell => {
+    if (hexDistance(0, 0, cell.q, cell.r) <= maxMargin) {
+      candidateCells.push(cell);
+    }
+  });
+
+  for (let attempt = 0; attempt < 250; attempt++) {
+    const cand = candidateCells[Math.floor(Math.random() * candidateCells.length)];
+    if (!isAreaFree(cand.q, cand.r, 3)) continue;
+
+    let farFromPlayers = true;
+    for (const other of players) {
+      if (other.id !== player.id && other.alive) {
+        const oh = pixelToHex(other.x, other.y);
+        if (hexDistance(cand.q, cand.r, oh.q, oh.r) < 7) {
+          farFromPlayers = false;
+          break;
+        }
+      }
+    }
+    if (farFromPlayers) return { q: cand.q, r: cand.r };
+  }
+
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const cand = candidateCells[Math.floor(Math.random() * candidateCells.length)];
+    if (isAreaFree(cand.q, cand.r, 2)) {
+      return { q: cand.q, r: cand.r };
+    }
+  }
+
+  let bestCell = candidateCells[0];
+  let bestOccupied = Infinity;
+  for (let i = 0; i < 80; i++) {
+    const cand = candidateCells[Math.floor(Math.random() * candidateCells.length)];
+    let occupied = 0;
+    for (let dq = -2; dq <= 2; dq++) {
+      for (let dr = -2; dr <= 2; dr++) {
+        if (hexDistance(0, 0, dq, dr) <= 2) {
+          const c = hexMap.get(hexKey(cand.q + dq, cand.r + dr));
+          if (!c || c.owner !== null || c.trail !== null) occupied++;
+        }
+      }
+    }
+    if (occupied < bestOccupied) {
+      bestOccupied = occupied;
+      bestCell = cand;
+    }
+  }
+  return { q: bestCell.q, r: bestCell.r };
 }
 
 function startGame() {
@@ -211,7 +287,7 @@ function isSameTeam(p1, p2) {
   return false;
 }
 
-function eliminatePlayer(victim) {
+function eliminatePlayer(victim, killer = null) {
   if (!victim.alive) return;
 
   flags.forEach(f => {
@@ -229,18 +305,22 @@ function eliminatePlayer(victim) {
     weakAllianceCooldown = 300;
   }
 
+  const newOwnerId = (killer && killer.id !== victim.id) ? killer.id : null;
+
   victim.trailHexes = [];
   hexMap.forEach(cell => {
-    if (cell.owner === victim.id) cell.owner = null;
+    if (cell.owner === victim.id) cell.owner = newOwnerId;
     if (cell.trail === victim.id) cell.trail = null;
   });
 
-  if (gameMode === 'ctf') {
-    victim.alive = false;
-    victim.respawnTimer = 4.0;
-  } else {
-    victim.alive = false;
+  if (killer && killer.id !== victim.id) {
+    showBanner(`⚔️ ¡${killer.name} cortó la cola de ${victim.name} y se quedó con su territorio!`, killer.color);
+  } else if (victim.id === 0) {
+    showBanner(`💥 ¡Cortaste tu propia cola! Reapareciendo en 4s...`, '#ff4d6d');
   }
+
+  victim.alive = false;
+  victim.respawnTimer = 4.0;
 }
 
 function captureTerritory(player) {
@@ -285,7 +365,7 @@ function captureTerritory(player) {
       cell.owner = player.id;
       if (cell.trail !== null && cell.trail !== player.id) {
         const victim = players.find(pl => pl.id === cell.trail);
-        if (victim && !isSameTeam(player, victim)) eliminatePlayer(victim);
+        if (victim && !isSameTeam(player, victim)) eliminatePlayer(victim, player);
       }
     }
   });
@@ -346,15 +426,18 @@ function update(dt) {
   const baseSpeed = 84;
   players.forEach(p => {
     if (!p.alive) {
-      if (gameMode === 'ctf' && p.respawnTimer > 0) {
+      if (p.respawnTimer > 0) {
         p.respawnTimer -= dt;
         if (p.respawnTimer <= 0) {
           p.alive = true;
-          const pos = hexToPixel(p.spawnQ, p.spawnR);
+          const spawnHex = findSafeSpawn(p);
+          const pos = hexToPixel(spawnHex.q, spawnHex.r);
           p.x = pos.x;
           p.y = pos.y;
-          p.lastHexKey = hexKey(p.spawnQ, p.spawnR);
-          claimInitialArea(p, p.spawnQ, p.spawnR, 2);
+          p.angle = Math.atan2(-p.y, -p.x);
+          p.trailHexes = [];
+          p.lastHexKey = hexKey(spawnHex.q, spawnHex.r);
+          claimInitialArea(p, spawnHex.q, spawnHex.r, 2);
         }
       }
       return;
@@ -412,8 +495,63 @@ function update(dt) {
       p.angle += diff * Math.min(1, dt * 4);
     }
 
-    p.x += Math.cos(p.angle) * speed * dt;
-    p.y += Math.sin(p.angle) * speed * dt;
+    const prevX = p.x;
+    const prevY = p.y;
+    const stepX = Math.cos(p.angle) * speed * dt;
+    const stepY = Math.sin(p.angle) * speed * dt;
+    p.x += stepX;
+    p.y += stepY;
+
+    // Rebote físico en los bordes del tablero (nunca elimina al jugador)
+    const hCheck = pixelToHex(p.x, p.y);
+    if (!hexMap.has(hexKey(hCheck.q, hCheck.r))) {
+      p.x = prevX;
+      p.y = prevY;
+
+      const tryX = prevX + stepX;
+      const tryY = prevY + stepY;
+      const validX = hexMap.has(hexKey(pixelToHex(tryX, prevY).q, pixelToHex(tryX, prevY).r));
+      const validY = hexMap.has(hexKey(pixelToHex(prevX, tryY).q, pixelToHex(prevX, tryY).r));
+
+      let vx = Math.cos(p.angle);
+      let vy = Math.sin(p.angle);
+
+      if (validX && !validY) {
+        vy = -vy;
+      } else if (!validX && validY) {
+        vx = -vx;
+      } else {
+        // Reflexión respecto a la normal hacia el centro del tablero
+        const dist = Math.hypot(prevX, prevY) || 1;
+        const nx = -prevX / dist;
+        const ny = -prevY / dist;
+        const dot = vx * nx + vy * ny;
+        if (dot < 0) {
+          vx = vx - 2 * dot * nx;
+          vy = vy - 2 * dot * ny;
+        } else {
+          vx = nx;
+          vy = ny;
+        }
+      }
+
+      p.angle = Math.atan2(vy, vx);
+      if (p.isBot) p.botTargetAngle = p.angle;
+
+      // Empujar suavemente hacia adentro para no quedarse pegado al borde
+      const bounceX = prevX + Math.cos(p.angle) * speed * dt;
+      const bounceY = prevY + Math.sin(p.angle) * speed * dt;
+      const bHex = pixelToHex(bounceX, bounceY);
+      if (hexMap.has(hexKey(bHex.q, bHex.r))) {
+        p.x = bounceX;
+        p.y = bounceY;
+      } else {
+        const lastHexCoords = p.lastHexKey.split(',').map(Number);
+        const safePos = hexToPixel(lastHexCoords[0], lastHexCoords[1]);
+        p.x = safePos.x;
+        p.y = safePos.y;
+      }
+    }
 
     if (gameMode === 'ctf') {
       const myHomeFlag = flags.find(f => f.team === p.team);
@@ -444,10 +582,7 @@ function update(dt) {
     const key = hexKey(h.q, h.r);
     const cell = hexMap.get(key);
 
-    if (!cell) {
-      eliminatePlayer(p);
-      return;
-    }
+    if (!cell) return;
 
     if (key !== p.lastHexKey) {
       p.lastHexKey = key;
@@ -455,8 +590,13 @@ function update(dt) {
       if (cell.trail !== null && cell.trail !== p.id) {
         const trailOwner = players.find(pl => pl.id === cell.trail);
         if (trailOwner && !isSameTeam(p, trailOwner)) {
-          eliminatePlayer(trailOwner);
+          eliminatePlayer(trailOwner, p);
         }
+      }
+
+      if (cell.trail === p.id) {
+        eliminatePlayer(p, null);
+        return;
       }
 
       const cellOwnerObj = cell.owner !== null ? players.find(pl => pl.id === cell.owner) : null;
@@ -467,24 +607,55 @@ function update(dt) {
           captureTerritory(p);
         }
       } else {
-        if (cell.trail === p.id && p.trailHexes.length >= 3) {
-          captureTerritory(p);
-        } else if (cell.trail !== p.id) {
-          cell.trail = p.id;
-          p.trailHexes.push(key);
-        }
+        cell.trail = p.id;
+        p.trailHexes.push(key);
       }
     }
   });
 
   if (gameMode !== 'ctf') {
-    const currentAlive = players.filter(p => p.alive);
-    const aliveTeams = new Set(currentAlive.map(p => isSameTeam(p, players[weakAllies[0]]) && weakAllies.length > 0 ? 'weak_ally' : p.team));
+    const tileCounts = new Map();
+    players.forEach(p => tileCounts.set(p.id, 0));
+    hexMap.forEach(c => {
+      if (c.owner !== null) {
+        tileCounts.set(c.owner, (tileCounts.get(c.owner) || 0) + 1);
+      }
+    });
 
-    if (!human.alive) {
-      endGame(false, humanPct);
-    } else if (aliveTeams.size <= 1) {
-      endGame(true, humanPct);
+    if (gameMode === 'teams') {
+      const teamTiles = {};
+      players.forEach(p => {
+        teamTiles[p.team] = (teamTiles[p.team] || 0) + (tileCounts.get(p.id) || 0);
+      });
+      for (const [teamId, count] of Object.entries(teamTiles)) {
+        const pct = (count / totalTiles) * 100;
+        if (pct >= WIN_TERRITORY_PCT) {
+          endGame(Number(teamId) === human.team, pct);
+          break;
+        }
+      }
+    } else if (gameMode === 'weak_alliance' && weakAllies.length === 2) {
+      const allyTiles = (tileCounts.get(weakAllies[0]) || 0) + (tileCounts.get(weakAllies[1]) || 0);
+      const allyPct = (allyTiles / totalTiles) * 100;
+      if (allyPct >= WIN_TERRITORY_PCT) {
+        endGame(weakAllies.includes(human.id), allyPct);
+      } else {
+        for (const p of players) {
+          const pct = ((tileCounts.get(p.id) || 0) / totalTiles) * 100;
+          if (pct >= WIN_TERRITORY_PCT) {
+            endGame(p.id === human.id, pct);
+            break;
+          }
+        }
+      }
+    } else {
+      for (const p of players) {
+        const pct = ((tileCounts.get(p.id) || 0) / totalTiles) * 100;
+        if (pct >= WIN_TERRITORY_PCT) {
+          endGame(p.id === human.id, pct);
+          break;
+        }
+      }
     }
   }
 
@@ -500,12 +671,12 @@ function endGame(won, pct) {
   if (gameMode === 'ctf') {
     document.getElementById('endStats').innerText = `Marcador Final — Equipo Cian: ${teamScores[0]} | Equipo Rojo: ${teamScores[1]}`;
   } else {
-    document.getElementById('endStats').innerText = `Conquistaste el ${pct.toFixed(1)}% del tablero gigante.`;
+    document.getElementById('endStats').innerText = `El ganador alcanzó el ${pct.toFixed(1)}% del territorio (Meta: ${WIN_TERRITORY_PCT}%).`;
   }
 }
 
 function updateHUD(humanPct, aliveCount) {
-  document.getElementById('hudTerritory').innerText = `Territorio: ${humanPct.toFixed(1)}%`;
+  document.getElementById('hudTerritory').innerText = `Territorio: ${humanPct.toFixed(1)}% / ${WIN_TERRITORY_PCT}%`;
   let speedLabel = difficulty < 1.15 ? 'Muy lento' : (difficulty < 1.6 ? 'Moderado' : 'Intenso');
   document.getElementById('hudDiff').innerText = `Dificultad dinámica: ${difficulty.toFixed(2)}x (${speedLabel})`;
   document.getElementById('hudAlive').innerText = `Jugadores vivos: ${aliveCount}`;
@@ -538,12 +709,7 @@ function updateHUD(humanPct, aliveCount) {
   }).sort((a, b) => b.pct - a.pct);
 
   const lb = document.getElementById('lbList');
-  lb.innerHTML = counts.map(p => `
-    <div class="lb-row" style="color:${p.alive ? p.color : '#64748b'}; text-decoration:${p.alive ? 'none' : 'line-through'}">
-      <span>${p.hasFlag ? '🚩 ' : ''}${p.isWeakAlly ? '🤝 ' : ''}${p.name}</span>
-      <span>${p.pct.toFixed(1)}%</span>
-    </div>
-  `).join('');
+  lb.innerHTML = counts.map(p => `<div class="lb-row" style="color:${p.alive ? p.color : '#64748b'}; text-decoration:${p.alive ? 'none' : 'line-through'}"> <span>${p.hasFlag ? '🚩 ' : ''}${p.isWeakAlly ? '🤝 ' : ''}${p.name}</span> <span>${p.pct.toFixed(1)}%</span> </div>`).join('');
 }
 
 function drawHex(x, y, radius, fill, stroke) {
@@ -653,6 +819,17 @@ function draw() {
   }
 
   ctx.restore();
+
+  if (gameState === 'playing' && players[0] && !players[0].alive) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(15, 17, 26, 0.72)';
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = '#00f2fe';
+    ctx.font = 'bold 34px "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`Reapareciendo en ${Math.ceil(players[0].respawnTimer)}s...`, width / 2, height / 2);
+    ctx.restore();
+  }
 
   if (gameState === 'playing' || gameState === 'ended') {
     drawMinimap();
