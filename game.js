@@ -97,6 +97,23 @@ function getNeighbors(q, r) {
   ];
 }
 
+function distToSegment(px, py, x1, y1, x2, y2) {
+  const l2 = (x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1);
+  if (l2 === 0) return Math.hypot(px - x1, py - y1);
+  let t = ((px - x1) * (x2 - x1) + (py - y1) * (y2 - y1)) / l2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (x1 + t * (x2 - x1)), py - (y1 + t * (y2 - y1)));
+}
+
+function segmentsIntersect(ax, ay, bx, by, cx, cy, dx, dy) {
+  const ccw = (p1x, p1y, p2x, p2y, p3x, p3y) =>
+    (p3y - p1y) * (p2x - p1x) > (p2y - p1y) * (p3x - p1x);
+  return (
+    ccw(ax, ay, cx, cy, dx, dy) !== ccw(bx, by, cx, cy, dx, dy) &&
+    ccw(ax, ay, bx, by, cx, cy) !== ccw(ax, ay, bx, by, dx, dy)
+  );
+}
+
 function initGrid() {
   hexMap.clear();
   for (let q = -GRID_RADIUS; q <= GRID_RADIUS; q++) {
@@ -244,10 +261,13 @@ function startGame() {
       angle: Math.random() * Math.PI * 2,
       alive: true,
       respawnTimer: 0,
+      bounceGraceTimer: 0,
       trailHexes: [],
+      trailPoints: [],
       lastHexKey: hexKey(cfg.q, cfg.r),
       botTargetAngle: Math.random() * Math.PI * 2,
-      botTimer: 0
+      botTimer: 0,
+      botMaxTrail: 7 + Math.floor(Math.random() * 7)
     };
     claimInitialArea(p, cfg.q, cfg.r, gameMode === 'ctf' ? 3 : 2);
     players.push(p);
@@ -305,18 +325,33 @@ function eliminatePlayer(victim, killer = null) {
     weakAllianceCooldown = 300;
   }
 
-  const newOwnerId = (killer && killer.id !== victim.id) ? killer.id : null;
+  const hasKiller = killer && killer.id !== victim.id;
 
   victim.trailHexes = [];
+  victim.trailPoints = [];
+  const victimCells = [];
   hexMap.forEach(cell => {
-    if (cell.owner === victim.id) cell.owner = newOwnerId;
+    if (cell.owner === victim.id) victimCells.push(cell);
     if (cell.trail === victim.id) cell.trail = null;
   });
 
-  if (killer && killer.id !== victim.id) {
-    showBanner(`⚔️ ¡${killer.name} cortó la cola de ${victim.name} y se quedó con su territorio!`, killer.color);
-  } else if (victim.id === 0) {
-    showBanner(`💥 ¡Cortaste tu propia cola! Reapareciendo en 4s...`, '#ff4d6d');
+  if (hasKiller) {
+    for (let i = victimCells.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [victimCells[i], victimCells[j]] = [victimCells[j], victimCells[i]];
+    }
+    const halfCount = Math.ceil(victimCells.length * 0.5);
+    victimCells.forEach((cell, idx) => {
+      cell.owner = idx < halfCount ? killer.id : null;
+    });
+    showBanner(`⚔️ ¡${killer.name} cortó a ${victim.name} y absorbió el 50% de su territorio!`, killer.color);
+  } else {
+    victimCells.forEach(cell => {
+      cell.owner = null;
+    });
+    if (victim.id === 0) {
+      showBanner(`💥 ¡Cortaste tu propia cola! Reapareciendo en 4s...`, '#ff4d6d');
+    }
   }
 
   victim.alive = false;
@@ -332,6 +367,7 @@ function captureTerritory(player) {
     }
   });
   player.trailHexes = [];
+  player.trailPoints = [];
 
   const visited = new Set();
   const queue = [];
@@ -371,6 +407,41 @@ function captureTerritory(player) {
   });
 }
 
+function findNearestFriendlyTilePos(player) {
+  let bestPos = null;
+  let bestDist = Infinity;
+  hexMap.forEach(cell => {
+    if (cell.owner === player.id) {
+      const pos = hexToPixel(cell.q, cell.r);
+      const d = Math.hypot(pos.x - player.x, pos.y - player.y);
+      if (d < bestDist) {
+        bestDist = d;
+        bestPos = pos;
+      }
+    }
+  });
+  return bestPos;
+}
+
+function findNearestEnemyTrailPos(player) {
+  let bestPos = null;
+  let bestDist = Infinity;
+  hexMap.forEach(cell => {
+    if (cell.trail !== null && cell.trail !== player.id) {
+      const tOwner = players.find(pl => pl.id === cell.trail);
+      if (tOwner && !isSameTeam(player, tOwner)) {
+        const pos = hexToPixel(cell.q, cell.r);
+        const d = Math.hypot(pos.x - player.x, pos.y - player.y);
+        if (d < bestDist && d < HEX_RADIUS * 14) {
+          bestDist = d;
+          bestPos = pos;
+        }
+      }
+    }
+  });
+  return bestPos;
+}
+
 function updateWeakAlliance(dt, alivePlayers) {
   if (weakAllies.length > 0) {
     weakAllianceDuration -= dt;
@@ -398,6 +469,56 @@ function formatTime(sec) {
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
   return `${m}:${s < 10 ? '0' : ''}${s}`;
+}
+
+function checkTrailCollisions(player, prevX, prevY) {
+  if (!player.alive) return;
+  const hitRadius = HEX_RADIUS * 0.58;
+
+  for (const other of players) {
+    if (!other.alive) continue;
+
+    if (other.id === player.id) {
+      // Ignorar autocorte durante la inmunidad breve tras rebotar en el borde
+      if (player.bounceGraceTimer > 0) continue;
+
+      const pts = player.trailPoints;
+      // Solo evaluar segmentos antiguos (dejando un margen de distancia recorrido de al menos 65px detrás del cuerpo)
+      if (pts.length >= 4) {
+        let accDist = Math.hypot(player.x - pts[pts.length - 1].x, player.y - pts[pts.length - 1].y);
+        let safeIndex = pts.length - 1;
+        while (safeIndex > 0 && accDist < HEX_RADIUS * 2.8) {
+          accDist += Math.hypot(pts[safeIndex].x - pts[safeIndex - 1].x, pts[safeIndex].y - pts[safeIndex - 1].y);
+          safeIndex--;
+        }
+
+        for (let i = 0; i < safeIndex; i++) {
+          const p1 = pts[i];
+          const p2 = pts[i + 1];
+          const crossed = segmentsIntersect(prevX, prevY, player.x, player.y, p1.x, p1.y, p2.x, p2.y);
+          const touched = distToSegment(player.x, player.y, p1.x, p1.y, p2.x, p2.y) < hitRadius * 0.55;
+          if (crossed || touched) {
+            eliminatePlayer(player, null);
+            return;
+          }
+        }
+      }
+    } else if (!isSameTeam(player, other)) {
+      const pts = other.trailPoints;
+      if (pts.length > 0) {
+        for (let i = 0; i < pts.length; i++) {
+          const p1 = pts[i];
+          const p2 = i + 1 < pts.length ? pts[i + 1] : { x: other.x, y: other.y };
+          const crossed = segmentsIntersect(prevX, prevY, player.x, player.y, p1.x, p1.y, p2.x, p2.y);
+          const touched = distToSegment(player.x, player.y, p1.x, p1.y, p2.x, p2.y) < hitRadius;
+          if (crossed || touched) {
+            eliminatePlayer(other, player);
+            break;
+          }
+        }
+      }
+    }
+  }
 }
 
 function update(dt) {
@@ -435,7 +556,9 @@ function update(dt) {
           p.x = pos.x;
           p.y = pos.y;
           p.angle = Math.atan2(-p.y, -p.x);
+          p.bounceGraceTimer = 0;
           p.trailHexes = [];
+          p.trailPoints = [];
           p.lastHexKey = hexKey(spawnHex.q, spawnHex.r);
           claimInitialArea(p, spawnHex.q, spawnHex.r, 2);
         }
@@ -443,9 +566,13 @@ function update(dt) {
       return;
     }
 
+    if (p.bounceGraceTimer > 0) {
+      p.bounceGraceTimer = Math.max(0, p.bounceGraceTimer - dt);
+    }
+
     const isCarryingFlag = gameMode === 'ctf' && flags.some(f => f.carrierId === p.id);
     const speedMultiplier = isCarryingFlag ? 0.88 : 1.0;
-    const speed = (p.isBot ? baseSpeed * (0.92 * difficulty) : baseSpeed * (0.95 + (difficulty - 0.85) * 0.65)) * speedMultiplier;
+    const speed = (p.isBot ? baseSpeed * (0.95 * difficulty) : baseSpeed * (0.95 + (difficulty - 0.85) * 0.65)) * speedMultiplier;
 
     if (!p.isBot) {
       const targetAngle = Math.atan2(mouse.y - height / 2, mouse.x - width / 2);
@@ -456,7 +583,7 @@ function update(dt) {
     } else {
       p.botTimer -= dt;
       const distFromCenter = Math.hypot(p.x, p.y);
-      const maxDist = HEX_RADIUS * GRID_RADIUS * 1.35;
+      const maxDist = HEX_RADIUS * GRID_RADIUS * 1.38;
 
       if (gameMode === 'ctf') {
         const myFlag = flags.find(f => f.team === p.team);
@@ -469,30 +596,61 @@ function update(dt) {
         } else if (distFromCenter > maxDist) {
           p.botTargetAngle = Math.atan2(-p.y, -p.x);
         } else if (p.botTimer <= 0) {
-          p.botTimer = 0.8 + Math.random();
+          p.botTimer = 0.7 + Math.random() * 0.8;
           if (enemyFlag && enemyFlag.carrierId === null && Math.random() < 0.6) {
             p.botTargetAngle = Math.atan2(enemyFlag.y - p.y, enemyFlag.x - p.x);
           } else {
-            p.botTargetAngle += (Math.random() - 0.5) * 1.5;
+            p.botTargetAngle += (Math.random() - 0.5) * 1.4;
           }
         }
       } else {
+        const enemyTrailPos = p.trailHexes.length <= 4 ? findNearestEnemyTrailPos(p) : null;
+        let enemyNearby = false;
+        for (const other of alivePlayers) {
+          if (other.id !== p.id && !isSameTeam(p, other)) {
+            if (Math.hypot(other.x - p.x, other.y - p.y) < HEX_RADIUS * 8) {
+              enemyNearby = true;
+              break;
+            }
+          }
+        }
+
         if (distFromCenter > maxDist) {
           p.botTargetAngle = Math.atan2(-p.y, -p.x);
-        } else if (p.botTimer <= 0) {
-          p.botTimer = 0.6 + Math.random() * 1.1;
-          if (p.trailHexes.length > 7) {
-            p.botTargetAngle += (Math.random() > 0.5 ? 1 : -1) * (1.2 + Math.random() * 0.8);
-          } else {
-            p.botTargetAngle += (Math.random() - 0.5) * 1.4;
+        } else if (p.trailHexes.length >= p.botMaxTrail || (p.trailHexes.length >= 3 && enemyNearby)) {
+          const homePos = findNearestFriendlyTilePos(p);
+          if (homePos) {
+            p.botTargetAngle = Math.atan2(homePos.y - p.y, homePos.x - p.x);
           }
+        } else if (enemyTrailPos) {
+          p.botTargetAngle = Math.atan2(enemyTrailPos.y - p.y, enemyTrailPos.x - p.x);
+        } else if (p.botTimer <= 0) {
+          p.botTimer = 0.55 + Math.random() * 0.7;
+          if (p.trailHexes.length === 0) {
+            p.botTargetAngle += (Math.random() - 0.5) * 1.2;
+          } else {
+            p.botTargetAngle += (p.id % 2 === 0 ? 1 : -1) * (0.45 + Math.random() * 0.35);
+          }
+        }
+      }
+
+      const lookAheadX = p.x + Math.cos(p.botTargetAngle) * HEX_RADIUS * 1.3;
+      const lookAheadY = p.y + Math.sin(p.botTargetAngle) * HEX_RADIUS * 1.3;
+      const aheadHex = pixelToHex(lookAheadX, lookAheadY);
+      const aheadCell = hexMap.get(hexKey(aheadHex.q, aheadHex.r));
+      if (aheadCell && aheadCell.trail === p.id) {
+        const homePos = findNearestFriendlyTilePos(p);
+        if (homePos) {
+          p.botTargetAngle = Math.atan2(homePos.y - p.y, homePos.x - p.x) + (Math.random() > 0.5 ? 0.6 : -0.6);
+        } else {
+          p.botTargetAngle += Math.PI * 0.65;
         }
       }
 
       let diff = p.botTargetAngle - p.angle;
       while (diff < -Math.PI) diff += Math.PI * 2;
       while (diff > Math.PI) diff -= Math.PI * 2;
-      p.angle += diff * Math.min(1, dt * 4);
+      p.angle += diff * Math.min(1, dt * 5.2);
     }
 
     const prevX = p.x;
@@ -502,11 +660,13 @@ function update(dt) {
     p.x += stepX;
     p.y += stepY;
 
-    // Rebote físico en los bordes del tablero (nunca elimina al jugador)
     const hCheck = pixelToHex(p.x, p.y);
     if (!hexMap.has(hexKey(hCheck.q, hCheck.r))) {
       p.x = prevX;
       p.y = prevY;
+
+      // Activar gracia de autocorte por 0.65s para que el rebote físico nunca provoque muerte falsa con la propia estela
+      p.bounceGraceTimer = 0.65;
 
       const tryX = prevX + stepX;
       const tryY = prevY + stepY;
@@ -521,7 +681,6 @@ function update(dt) {
       } else if (!validX && validY) {
         vx = -vx;
       } else {
-        // Reflexión respecto a la normal hacia el centro del tablero
         const dist = Math.hypot(prevX, prevY) || 1;
         const nx = -prevX / dist;
         const ny = -prevY / dist;
@@ -538,7 +697,6 @@ function update(dt) {
       p.angle = Math.atan2(vy, vx);
       if (p.isBot) p.botTargetAngle = p.angle;
 
-      // Empujar suavemente hacia adentro para no quedarse pegado al borde
       const bounceX = prevX + Math.cos(p.angle) * speed * dt;
       const bounceY = prevY + Math.sin(p.angle) * speed * dt;
       const bHex = pixelToHex(bounceX, bounceY);
@@ -578,37 +736,45 @@ function update(dt) {
       });
     }
 
+    checkTrailCollisions(p, prevX, prevY);
+    if (!p.alive) return;
+
     const h = pixelToHex(p.x, p.y);
     const key = hexKey(h.q, h.r);
     const cell = hexMap.get(key);
 
     if (!cell) return;
 
-    if (key !== p.lastHexKey) {
-      p.lastHexKey = key;
+    const cellOwnerObj = cell.owner !== null ? players.find(pl => pl.id === cell.owner) : null;
+    const isFriendlyGround = cell.owner === p.id || (cellOwnerObj && isSameTeam(p, cellOwnerObj));
 
-      if (cell.trail !== null && cell.trail !== p.id) {
-        const trailOwner = players.find(pl => pl.id === cell.trail);
-        if (trailOwner && !isSameTeam(p, trailOwner)) {
-          eliminatePlayer(trailOwner, p);
+    if (!isFriendlyGround) {
+      if (p.trailPoints.length === 0) {
+        p.trailPoints.push({ x: prevX, y: prevY });
+        p.trailPoints.push({ x: p.x, y: p.y });
+      } else {
+        const lastPt = p.trailPoints[p.trailPoints.length - 1];
+        if (Math.hypot(p.x - lastPt.x, p.y - lastPt.y) >= 8) {
+          p.trailPoints.push({ x: p.x, y: p.y });
         }
       }
+    }
 
-      if (cell.trail === p.id) {
-        eliminatePlayer(p, null);
-        return;
-      }
-
-      const cellOwnerObj = cell.owner !== null ? players.find(pl => pl.id === cell.owner) : null;
-      const isFriendlyGround = cell.owner === p.id || (cellOwnerObj && isSameTeam(p, cellOwnerObj));
+    if (key !== p.lastHexKey) {
+      p.lastHexKey = key;
 
       if (isFriendlyGround) {
         if (p.trailHexes.length > 0) {
           captureTerritory(p);
+          if (p.isBot) {
+            p.botMaxTrail = 7 + Math.floor(Math.random() * 8);
+          }
         }
       } else {
-        cell.trail = p.id;
-        p.trailHexes.push(key);
+        if (cell.trail !== p.id) {
+          cell.trail = p.id;
+          p.trailHexes.push(key);
+        }
       }
     }
   });
@@ -765,9 +931,30 @@ function draw() {
     }
     if (cell.trail !== null) {
       const tOwner = players[cell.trail];
-      if (tOwner) fill = tOwner.color + 'dd';
+      if (tOwner) fill = tOwner.color + '55';
     }
     drawHex(pos.x, pos.y, HEX_RADIUS - 0.8, fill, '#232942');
+  });
+
+  players.forEach(p => {
+    if (!p.alive || p.trailPoints.length === 0) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(p.trailPoints[0].x, p.trailPoints[0].y);
+    for (let i = 1; i < p.trailPoints.length; i++) {
+      ctx.lineTo(p.trailPoints[i].x, p.trailPoints[i].y);
+    }
+    ctx.lineTo(p.x, p.y);
+    ctx.strokeStyle = p.color;
+    ctx.lineWidth = HEX_RADIUS * 0.65;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
   });
 
   if (gameMode === 'ctf') {
